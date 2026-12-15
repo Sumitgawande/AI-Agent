@@ -1,56 +1,56 @@
-import logging
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, TypedDict
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-
-from .api.routes import agent, chat, conversation, health
-from .core.logging import configure_logging
-
-logger = logging.getLogger(__name__)
+from fastapi import FastAPI
+from fastmcp import FastMCP
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel
 
 
-def create_app() -> FastAPI:
-    configure_logging()
-    app = FastAPI(title="AI Agent Service")
-
-    app.add_api_route("/api/v1/health", health.health, methods=["GET"])
-    app.add_api_route("/api/v1/chat", chat.chat, methods=["POST"])
-    app.add_api_route(
-        "/api/v1/agents/{agent_id}/run",
-        agent.run_agent,
-        methods=["POST"],
-    )
-    app.add_api_route("/api/v1/sessions", conversation.create_session, methods=["POST"])
-    app.add_api_route("/api/v1/sessions/{session_id}", conversation.get_session, methods=["GET"])
-    app.add_api_route("/api/v1/sessions", conversation.list_sessions, methods=["GET"])
-    app.add_api_route("/api/v1/sessions/{session_id}", conversation.delete_session, methods=["DELETE"])
-    app.add_api_route(
-        "/api/v1/sessions/{session_id}/messages",
-        conversation.add_message,
-        methods=["POST"],
-    )
-    app.add_api_route(
-        "/api/v1/sessions/{session_id}/messages",
-        conversation.list_messages,
-        methods=["GET"],
-    )
-
-    @app.exception_handler(Exception)
-    async def _global_exception_handler(
-        request: Request, exc: Exception
-    ) -> JSONResponse:
-        logger.exception("Unhandled exception", exc_info=exc)
-        return JSONResponse(
-            status_code=500,
-            content={
-                "error": {
-                    "code": "INTERNAL_SERVER_ERROR",
-                    "message": "Unable to complete the request.",
-                }
-            },
-        )
-
-    return app
+mcp = FastMCP(title="FastAPI MCP Server")
 
 
-app = create_app()
+@mcp.tool
+def add(a: int, b: int) -> int:
+    """Add two numbers"""
+    return a + b
+
+
+class GraphState(TypedDict):
+    message: str
+    response: str
+
+
+class GraphRequest(BaseModel):
+    message: str
+
+
+def process_message(state: GraphState) -> dict[str, str]:
+    return { "response": f"Received: {state['message']}" }    
+
+
+workflow = StateGraph(GraphState)
+workflow.add_node("process_message", process_message)
+workflow.add_edge(START, "process_message")
+workflow.add_edge("process_message", END)
+graph = workflow.compile()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async with mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(title="FastAPI with Langgraph and FastMCP", lifespan=lifespan)
+app.mount("/mcp", mcp.http_app(path="/"))
+
+@app.get("/")
+async def root() -> dict[str, str]:
+    return {"message": "FastAPI with LangGraph and FastMCP is running"}
+
+@app.post("/run")
+def run_graph(request: GraphRequest) -> dict[str, str]:
+    return graph.invoke({"message": request.message})
+
+
