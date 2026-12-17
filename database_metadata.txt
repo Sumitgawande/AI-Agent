@@ -1,0 +1,605 @@
+DATABASE SCHEMA METADATA
+========================
+
+Source: PostgreSQL schema in schema-202602201356.sql
+Schema: public
+Coverage: 31 tables, table/column definitions, declared constraints, and
+declared foreign-key relationships.
+
+IMPORTANT INTERPRETATION NOTES
+------------------------------
+1. The source dump does not contain meaningful table or column comments.
+   Descriptions of business purpose below are inferred from identifiers,
+   types, and declared relationships. Confirm business rules with the
+   application owner before treating those interpretations as authoritative.
+2. This file describes schema only. Do not add database row values to the
+   vector index. In particular, users contains authentication-token columns.
+3. "No declared foreign key" means the supplied schema contains no FK
+   constraint for that possible relationship. It does not prove that the
+   application never associates those values by convention.
+4. Unless noted otherwise, timestamps are TIMESTAMP WITHOUT TIME ZONE.
+5. A column described as nullable has no NOT NULL constraint in the supplied
+   table definition.
+
+TABLE: public."Group"
+---------------------
+Purpose (inferred): Stores named application groups. Groups can be associated
+with users and roles through group_users and group_roles.
+Columns:
+- id: INTEGER NOT NULL. Primary key; identifier for a group.
+- name: CHARACTER VARYING(80) NOT NULL. Unique group name.
+- description: CHARACTER VARYING(255), nullable. Optional text describing
+  the group.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+Constraints and relationships:
+- Primary key: id.
+- Unique: name.
+- Referenced by group_roles.group_id and group_users.group_id.
+
+TABLE: public.absagroupsecurescore
+----------------------------------
+Purpose (inferred): Stores dated group secure-score measurements associated
+with a business unit.
+Columns:
+- id: INTEGER NOT NULL. Primary key; score-record identifier.
+- business_unit_id: INTEGER NOT NULL. Business-unit identifier.
+- absa_group_secure_score: DOUBLE PRECISION NOT NULL. Stored group
+  secure-score value.
+- date: DATE NOT NULL. Reporting/effective date associated with the score.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field; exact
+  actor convention is not specified in the schema.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field; exact
+  actor convention is not specified in the schema.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: business_unit_id -> businessunit.id.
+
+TABLE: public.absasecurescore
+-----------------------------
+Purpose (inferred): Stores dated secure-score measurements associated with a
+pillar.
+Columns:
+- id: INTEGER NOT NULL. Primary key; score-record identifier.
+- pillar_id: INTEGER NOT NULL. Pillar identifier.
+- absa_secure_score: DOUBLE PRECISION NOT NULL. Stored secure-score value.
+- date: DATE NOT NULL. Reporting/effective date associated with the score.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: TIMESTAMP WITHOUT TIME ZONE, nullable. Despite its name, the
+  declared type is a timestamp, not a user/actor identifier.
+- updated_by: TIMESTAMP WITHOUT TIME ZONE, nullable. Despite its name, the
+  declared type is a timestamp, not a user/actor identifier.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: pillar_id -> pillar.id.
+- Verify created_by and updated_by types with the schema/application owner.
+
+TABLE: public.alembic_version
+-----------------------------
+Purpose: Stores the Alembic database migration revision.
+Columns:
+- version_num: CHARACTER VARYING(32) NOT NULL. Migration revision identifier.
+Constraints and relationships:
+- Primary key: version_num.
+
+TABLE: public.ass_data_sets
+--------------------------
+Purpose (inferred): Stores staged/imported data containing country,
+business-unit, sub-business-unit, pillar, indicator, and threshold fields.
+The source schema stores these incoming values as text.
+Columns:
+- id: INTEGER NOT NULL. Primary key; dataset-row identifier.
+- country_name: CHARACTER VARYING, nullable. Imported country name.
+- business_unit_name: CHARACTER VARYING, nullable. Imported business-unit
+  name.
+- sub_bu: CHARACTER VARYING, nullable. Imported sub-business-unit value;
+  exact meaning of "BU" is inferred.
+- pillar_name: CHARACTER VARYING, nullable. Imported pillar name.
+- pillar_weight: CHARACTER VARYING, nullable. Imported pillar weight stored
+  as text.
+- indicator_name: CHARACTER VARYING, nullable. Imported indicator name.
+- indicator_type: CHARACTER VARYING, nullable. Imported indicator type.
+- indicator_weight: CHARACTER VARYING, nullable. Imported indicator weight
+  stored as text.
+- threshold_value: CHARACTER VARYING, nullable. Imported threshold value
+  stored as text.
+- threshold_date: CHARACTER VARYING, nullable. Imported threshold date
+  stored as text.
+- insertdate: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Time the staging row was inserted.
+- consumed: BOOLEAN, default false, nullable. Flag indicating whether the
+  staging row has been marked consumed.
+Constraints and relationships:
+- Primary key: id.
+- No foreign keys are declared for the imported name/value columns.
+
+TABLE: public.businessunit
+--------------------------
+Purpose (inferred): Stores business units and associates each with a country.
+Columns:
+- id: INTEGER NOT NULL. Primary key; business-unit identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Business-unit name.
+- country_id: INTEGER NOT NULL. Country identifier.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: country_id -> country.id.
+- Referenced by absagroupsecurescore, pillar, pillarhistory, and thresholddata.
+
+TABLE: public.components
+------------------------
+Purpose (inferred): Catalog of named components with descriptive text.
+Columns:
+- id: INTEGER NOT NULL. Primary key; component identifier.
+- name: CHARACTER VARYING(255) NOT NULL. Unique component name.
+- description: CHARACTER VARYING(1024) NOT NULL. Component description.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Unique: name.
+- No foreign keys are declared.
+
+TABLE: public.country
+---------------------
+Purpose (inferred): Catalog of countries associated with business units.
+Columns:
+- id: INTEGER NOT NULL. Primary key; country identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Country name; unique.
+- code: CHARACTER VARYING(20) NOT NULL. Country code; unique. The code
+  standard is not specified.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Unique: name and code.
+- Referenced by businessunit.country_id.
+
+TABLE: public.group_roles
+-------------------------
+Purpose: Join table associating groups with roles.
+Columns:
+- group_id: INTEGER NOT NULL. Group identifier.
+- role_id: INTEGER NOT NULL. Role identifier.
+Constraints and relationships:
+- Composite primary key: (group_id, role_id).
+- Foreign key: group_id -> "Group".id, ON DELETE CASCADE.
+- Foreign key: role_id -> role.id, ON DELETE CASCADE.
+
+TABLE: public.group_users
+-------------------------
+Purpose: Join table associating groups with users.
+Columns:
+- group_id: INTEGER NOT NULL. Group identifier.
+- user_id: INTEGER NOT NULL. User identifier.
+Constraints and relationships:
+- Composite primary key: (group_id, user_id).
+- Foreign key: group_id -> "Group".id, ON DELETE CASCADE.
+- Foreign key: user_id -> users.id, ON DELETE CASCADE.
+
+TABLE: public.indicator
+-----------------------
+Purpose (inferred): Defines an indicator, its metric type, weight, and
+placement under a sub-pillar.
+Columns:
+- id: INTEGER NOT NULL. Primary key; indicator identifier.
+- name: CHARACTER VARYING(255) NOT NULL. Indicator name.
+- metric_type_id: INTEGER NOT NULL. Metric-type identifier.
+- weight: INTEGER NOT NULL. Indicator weight; constrained to 0 through 100.
+- subpillar_id: INTEGER NOT NULL. Parent sub-pillar identifier.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+- enabled: BOOLEAN, nullable. Indicator enabled flag.
+Constraints and relationships:
+- Primary key: id.
+- Check: weight >= 0 and weight <= 100.
+- Foreign key: metric_type_id -> metrictype.id.
+- Foreign key: subpillar_id -> subpillar.id.
+- Referenced by indicatorhistory and thresholddata.
+
+TABLE: public.indicatorhistory
+------------------------------
+Purpose (inferred): Stores historical snapshots of indicator configuration.
+Columns:
+- id: INTEGER NOT NULL. Primary key; history-record identifier.
+- indicator_id: INTEGER NOT NULL. Identifier of the associated indicator.
+- name: CHARACTER VARYING(255) NOT NULL. Indicator name at snapshot time.
+- metric_type_id: INTEGER NOT NULL. Metric-type identifier at snapshot time.
+- weight: INTEGER NOT NULL. Historical indicator weight; constrained to
+  0 through 100.
+- subpillar_id: INTEGER NOT NULL. Sub-pillar identifier at snapshot time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+- history_created_at: TIMESTAMP WITHOUT TIME ZONE,
+  default CURRENT_TIMESTAMP, nullable. Time the history record was created.
+Constraints and relationships:
+- Primary key: id.
+- Check: weight >= 0 and weight <= 100.
+- Foreign keys: indicator_id -> indicator.id; metric_type_id -> metrictype.id;
+  subpillar_id -> subpillar.id.
+
+TABLE: public.metrictype
+------------------------
+Purpose (inferred): Catalog of metric types referenced by indicators.
+Columns:
+- id: INTEGER NOT NULL. Primary key; metric-type identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Metric-type name.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Referenced by indicator, indicatorhistory, metrictypehistory, and
+  sub_unit_indicator.
+
+TABLE: public.metrictypehistory
+-------------------------------
+Purpose (inferred): Historical snapshots of metric-type names.
+Columns:
+- id: INTEGER NOT NULL. Primary key; history-record identifier.
+- metric_type_id: INTEGER NOT NULL. Associated metric-type identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Metric-type name at snapshot time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+- history_created_at: TIMESTAMP WITHOUT TIME ZONE,
+  default CURRENT_TIMESTAMP, nullable. Time the history record was created.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: metric_type_id -> metrictype.id.
+
+TABLE: public.notification
+--------------------------
+Purpose (inferred): Stores notifications with text, optional JSON payload,
+creation time, expiry, and active state.
+Columns:
+- id: INTEGER NOT NULL. Primary key; notification identifier.
+- title: CHARACTER VARYING(255) NOT NULL. Notification title.
+- message: TEXT NOT NULL. Notification message body.
+- payload: JSON, nullable. Optional structured notification data.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- created_by_id: INTEGER, nullable. Creator identifier; no foreign key is
+  declared.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  NOT NULL. Notification creation time.
+- expires_at: TIMESTAMP WITHOUT TIME ZONE NOT NULL. Notification expiry time.
+- is_active: BOOLEAN, default true, NOT NULL. Active-state flag.
+Constraints and relationships:
+- Primary key: id.
+- No foreign keys are declared.
+
+TABLE: public.permission
+------------------------
+Purpose (inferred): Catalog of named permissions available to roles.
+Columns:
+- id: INTEGER NOT NULL. Primary key; permission identifier.
+- name: CHARACTER VARYING(80) NOT NULL. Unique permission name.
+- description: CHARACTER VARYING(255), nullable. Optional permission
+  description.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+Constraints and relationships:
+- Primary key: id.
+- Unique: name.
+- Referenced by role_permissions.permission_id.
+
+TABLE: public.pillar
+--------------------
+Purpose (inferred): Defines weighted pillars within a business unit.
+Columns:
+- id: INTEGER NOT NULL. Primary key; pillar identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Pillar name.
+- weight: INTEGER NOT NULL. Pillar weight; constrained to 0 through 100.
+- business_unit_id: INTEGER NOT NULL. Parent business-unit identifier.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+- enabled: BOOLEAN, nullable. Pillar enabled flag.
+Constraints and relationships:
+- Primary key: id.
+- Check: weight >= 0 and weight <= 100.
+- Foreign key: business_unit_id -> businessunit.id.
+- Referenced by absasecurescore, pillarhistory, and subpillar.
+
+TABLE: public.pillarhistory
+---------------------------
+Purpose (inferred): Historical snapshots of pillar names, weights, and
+business-unit associations.
+Columns:
+- id: INTEGER NOT NULL. Primary key; history-record identifier.
+- pillar_id: INTEGER NOT NULL. Associated pillar identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Pillar name at snapshot time.
+- weight: INTEGER NOT NULL. Historical pillar weight; constrained to
+  0 through 100.
+- business_unit_id: INTEGER NOT NULL. Associated business-unit identifier.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+- history_created_at: TIMESTAMP WITHOUT TIME ZONE,
+  default CURRENT_TIMESTAMP, nullable. Time the history record was created.
+Constraints and relationships:
+- Primary key: id.
+- Check: weight >= 0 and weight <= 100.
+- Foreign keys: pillar_id -> pillar.id; business_unit_id -> businessunit.id.
+
+TABLE: public.role
+------------------
+Purpose (inferred): Catalog of roles that can be assigned to groups.
+Columns:
+- id: INTEGER NOT NULL. Primary key; role identifier.
+- name: CHARACTER VARYING(80) NOT NULL. Unique role name.
+- description: CHARACTER VARYING(255), nullable. Optional role description.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+Constraints and relationships:
+- Primary key: id.
+- Unique: name.
+- Referenced by group_roles.role_id and role_permissions.role_id.
+
+TABLE: public.role_permissions
+------------------------------
+Purpose: Join table associating roles with permissions.
+Columns:
+- role_id: INTEGER NOT NULL. Role identifier.
+- permission_id: INTEGER NOT NULL. Permission identifier.
+Constraints and relationships:
+- Composite primary key: (role_id, permission_id).
+- Foreign key: role_id -> role.id, ON DELETE CASCADE.
+- Foreign key: permission_id -> permission.id, ON DELETE CASCADE.
+
+TABLE: public.sub_unit
+----------------------
+Purpose (inferred): Stores sub-unit names and an associated business-unit
+name as text. The business_unit_name field has no declared foreign key.
+Columns:
+- id: INTEGER NOT NULL. Primary key; sub-unit identifier.
+- name: CHARACTER VARYING(255) NOT NULL. Sub-unit name.
+- business_unit_name: TEXT, nullable. Business-unit name stored as text.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Referenced by sub_unit_pillar, sub_unit_absagroupsecurescore, and
+  sub_unit_thresholddata.
+
+TABLE: public.sub_unit_absagroupsecurescore
+-------------------------------------------
+Purpose (inferred): Stores dated group secure-score measurements associated
+with a sub-unit.
+Columns:
+- id: INTEGER NOT NULL. Primary key; score-record identifier.
+- sub_unit_id: INTEGER NOT NULL. Associated sub-unit identifier.
+- sub_unit_absa_group_secure_score: DOUBLE PRECISION NOT NULL. Stored score.
+- date: DATE NOT NULL. Reporting/effective date associated with the score.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: sub_unit_id -> sub_unit.id.
+
+TABLE: public.sub_unit_absasecurescore
+--------------------------------------
+Purpose (inferred): Stores dated secure-score measurements associated with a
+sub-unit pillar.
+Columns:
+- id: INTEGER NOT NULL. Primary key; score-record identifier.
+- sub_unit_pillar_id: INTEGER NOT NULL. Associated sub-unit pillar identifier.
+- sub_unit_absa_secure_score: DOUBLE PRECISION NOT NULL. Stored score.
+- date: DATE NOT NULL. Reporting/effective date associated with the score.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: sub_unit_pillar_id -> sub_unit_pillar.id.
+
+TABLE: public.sub_unit_indicator
+--------------------------------
+Purpose (inferred): Defines indicators associated with a sub-unit pillar and
+a metric type.
+Columns:
+- id: INTEGER NOT NULL. Primary key; indicator identifier.
+- name: CHARACTER VARYING(255) NOT NULL. Indicator name.
+- metric_type_id: INTEGER NOT NULL. Metric-type identifier.
+- weight: INTEGER NOT NULL. Indicator weight; no range check is declared.
+- sub_unit_pillar_id: INTEGER NOT NULL. Parent sub-unit pillar identifier.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: metric_type_id -> metrictype.id, ON DELETE CASCADE.
+- Foreign key: sub_unit_pillar_id -> sub_unit_pillar.id, ON DELETE CASCADE.
+- Referenced by sub_unit_thresholddata.sub_unit_indicator_id.
+
+TABLE: public.sub_unit_pillar
+-----------------------------
+Purpose (inferred): Defines weighted pillars associated with a sub-unit.
+Columns:
+- id: INTEGER NOT NULL. Primary key; sub-unit pillar identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Pillar name.
+- weight: INTEGER NOT NULL. Pillar weight; no range check is declared.
+- sub_unit_id: INTEGER NOT NULL. Parent sub-unit identifier.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: sub_unit_id -> sub_unit.id, ON DELETE CASCADE.
+- Referenced by sub_unit_indicator and sub_unit_absasecurescore.
+
+TABLE: public.sub_unit_thresholddata
+------------------------------------
+Purpose (inferred): Stores dated numeric values associated with a sub-unit
+and one of its indicators.
+Columns:
+- id: INTEGER NOT NULL. Primary key; threshold-record identifier.
+- sub_unit_id: INTEGER NOT NULL. Associated sub-unit identifier.
+- sub_unit_indicator_id: INTEGER NOT NULL. Associated indicator identifier.
+- value: NUMERIC(10,4) NOT NULL. Stored numeric value.
+- date: DATE, default CURRENT_DATE, nullable. Reporting/effective date.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Foreign keys: sub_unit_id -> sub_unit.id;
+  sub_unit_indicator_id -> sub_unit_indicator.id.
+
+TABLE: public.subpillar
+-----------------------
+Purpose (inferred): Defines sub-pillars associated with a pillar.
+Columns:
+- id: INTEGER NOT NULL. Primary key; sub-pillar identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Sub-pillar name.
+- pillar_id: INTEGER NOT NULL. Parent pillar identifier.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+- enabled: BOOLEAN, nullable. Sub-pillar enabled flag.
+Constraints and relationships:
+- Primary key: id.
+- Foreign key: pillar_id -> pillar.id.
+- Referenced by indicator and subpillarhistory.
+
+TABLE: public.subpillarhistory
+------------------------------
+Purpose (inferred): Historical snapshots of sub-pillar names and parent
+pillar associations.
+Columns:
+- id: INTEGER NOT NULL. Primary key; history-record identifier.
+- subpillar_id: INTEGER NOT NULL. Associated sub-pillar identifier.
+- name: CHARACTER VARYING(100) NOT NULL. Sub-pillar name at snapshot time.
+- pillar_id: INTEGER NOT NULL. Parent pillar identifier at snapshot time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+- history_created_at: TIMESTAMP WITHOUT TIME ZONE,
+  default CURRENT_TIMESTAMP, nullable. Time the history record was created.
+Constraints and relationships:
+- Primary key: id.
+- Foreign keys: subpillar_id -> subpillar.id; pillar_id -> pillar.id.
+
+TABLE: public.target_values
+---------------------------
+Purpose (inferred): Stores numeric target values identified by pillar name.
+The schema does not declare a foreign key from pillar_name to pillar.
+Columns:
+- id: INTEGER NOT NULL. Primary key; target-record identifier.
+- pillar_name: CHARACTER VARYING(255) NOT NULL. Pillar name associated with
+  the target.
+- value: DOUBLE PRECISION NOT NULL. Stored target value.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record update time.
+- created_by: CHARACTER VARYING(100), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(100), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- No foreign keys are declared.
+
+TABLE: public.thresholddata
+----------------------------
+Purpose (inferred): Stores dated numeric values for indicators at business
+unit level.
+Columns:
+- id: INTEGER NOT NULL. Primary key; threshold-record identifier.
+- business_unit_id: INTEGER NOT NULL. Associated business-unit identifier.
+- indicator_id: INTEGER NOT NULL. Associated indicator identifier.
+- value: NUMERIC(10,4) NOT NULL. Stored numeric value.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Record creation time.
+- date: DATE, default CURRENT_DATE, nullable. Reporting/effective date.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Record update time.
+- created_by: CHARACTER VARYING(255), nullable. Creator/audit field.
+- updated_by: CHARACTER VARYING(255), nullable. Updater/audit field.
+Constraints and relationships:
+- Primary key: id.
+- Foreign keys: business_unit_id -> businessunit.id;
+  indicator_id -> indicator.id.
+
+TABLE: public.users
+-------------------
+Purpose (inferred): Stores application user accounts, account status, login
+timestamps, role text, and authentication credentials/tokens.
+Columns:
+- id: INTEGER NOT NULL. Primary key; user identifier.
+- username: CHARACTER VARYING(80) NOT NULL. Unique username.
+- email: CHARACTER VARYING(120) NOT NULL. Unique email address.
+- active: BOOLEAN, default true, nullable. Account-active flag.
+- role: CHARACTER VARYING(50), nullable. Role label; no foreign key to role
+  is declared.
+- created_at: TIMESTAMP WITHOUT TIME ZONE, default CURRENT_TIMESTAMP,
+  nullable. Account creation time.
+- updated_at: TIMESTAMP WITHOUT TIME ZONE, nullable. Account update time.
+- last_login: TIMESTAMP WITHOUT TIME ZONE, nullable. Last-login time.
+- azure_refresh_token: TEXT, nullable. Sensitive authentication token.
+- access_token: TEXT, nullable. Sensitive authentication token.
+- access_token_expiry: TIMESTAMP WITHOUT TIME ZONE, nullable. Access-token
+  expiry time.
+Constraints and relationships:
+- Primary key: id.
+- Unique: username and email.
+- Referenced by group_users.user_id.
+- Do not embed token values or user-row data.
+
+EMBEDDING GUIDANCE
+------------------
+Treat each TABLE section as a separate document/chunk. Preserve the exact
+schema-qualified table and column names, data types, key information, and
+foreign-key targets in the embedded text. Add metadata filters such as:
+- schema: public
+- table: exact table name
+- document_type: database_schema
+
+Use this corpus to retrieve schema context, not to answer questions requiring
+live database values. Fetch current scores and threshold values from
+PostgreSQL using approved, parameterized read-only tools. The business
+definitions above are inferred and should be validated before being used as
+authoritative answers.
