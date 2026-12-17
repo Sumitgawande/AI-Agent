@@ -1,56 +1,39 @@
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, TypedDict
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastmcp import FastMCP
 from langgraph.graph import END, START, StateGraph
+from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
+from app.mcp_server import mcp
+from app.graph import build_graph
+from app.database import get_ito_group_secure_score
 
 
-mcp = FastMCP(title="FastAPI MCP Server")
-
-
-@mcp.tool
-def add(a: int, b: int) -> int:
-    """Add two numbers"""
-    return a + b
-
-
-class GraphState(TypedDict):
-    message: str
-    response: str
-
-
-class GraphRequest(BaseModel):
-    message: str
-
-
-def process_message(state: GraphState) -> dict[str, str]:
-    return { "response": f"Received: {state['message']}" }    
-
-
-workflow = StateGraph(GraphState)
-workflow.add_node("process_message", process_message)
-workflow.add_edge(START, "process_message")
-workflow.add_edge("process_message", END)
-graph = workflow.compile()
+class AskRequest(BaseModel):
+    question: str
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    async with mcp.session_manager.run():
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.graph = await build_graph()
         yield
 
 
 app = FastAPI(title="FastAPI with Langgraph and FastMCP", lifespan=lifespan)
-app.mount("/mcp", mcp.http_app(path="/"))
+
 
 @app.get("/")
 async def root() -> dict[str, str]:
     return {"message": "FastAPI with LangGraph and FastMCP is running"}
 
-@app.post("/run")
-def run_graph(request: GraphRequest) -> dict[str, str]:
-    return graph.invoke({"message": request.message})
+@app.post("/ask")
+async def ask(request: AskRequest, http_request: Request) -> dict[str, str]:
+    result = await http_request.app.state.graph.ainvoke(
+        {"messages": [HumanMessage(content=request.question)]}
+    )
+    answer = result["messages"][-1].content
+    return {"answer": answer if isinstance(answer, str)else str(answer)}
 
 

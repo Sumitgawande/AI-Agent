@@ -1,2 +1,5 @@
 fastapi>=0.141.1
 uvicorn>=0.25.0
+python-dotenv
+sqlalchemy
+psycopg[binary]
