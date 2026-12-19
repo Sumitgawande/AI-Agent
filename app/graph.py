@@ -1,27 +1,49 @@
 import os
 from typing import Annotated, TypedDict
-
+from pathlib import Path
 from dotenv import load_dotenv
 from langchain.mcp import MCPAdapter
-from langchain_core.messages import AnyMessage, SystemMessage
+from langchain_core.messages import AnyMessage, SystemMessage, HumanMessage
 from langchain_ollama import ChatOllama
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
+from langchain_huggingface import HuggingFaceEmbeddings
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
-
+from langchain_community.vectorstores import FAISS
+from langchain_core.runnables import RunnableConfig
 from app.mcp_server import mcp
+from time import perf_counter
 
 from app.database import get_ito_group_secure_score as fetch_ito_score
 
 load_dotenv()
 
+ROOT = Path(__file__).resolve().parent.parent
+INDEX_DIR = ROOT / "faiss_index"
+MCP_URL = "http://127.0.0.1:8001/mcp"
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 class AgentState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
+    retrieved_contexts: list[str]
+    llm_ttft_ms: float
 
 
 async def build_graph():
+    embeddings = HuggingFaceEmbeddings(
+        model_name=EMBEDDING_MODEL,
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True},
+    )
+
+    vector_store = FAISS.load_local(
+        str(INDEX_DIR),
+        embeddings,
+        allow_dangerous_deserialization=True,
+    )
+    retriever = vector_store.as_retriever(search_kwargs={"k": 4}) 
+     
     async with MCPAdapter("http://127.0.0.1:8001/mcp") as adapter:
         tools = await adapter.list_tools()
 
@@ -35,15 +57,58 @@ async def build_graph():
     ).bind_tools(tools)
 
 
-    async def call_llm(state: AgentState) -> dict[str, list[AnyMessage]]:
+    async def call_llm(state: AgentState, config: RunnableConfig) -> dict[str, object]:
+        response = None
+        user_message = next(
+            (
+                message
+                for message in reversed(state["messages"])
+                if isinstance(message, HumanMessage)
+            ),
+            None,
+        )
+
+        if user_message is None:
+            raise ValueError("No user message found in graph state")
+
+
+        question = str(user_message.content)
+        documents = await retriever.ainvoke(question, config=config)
+        context_documents = [document.page_content for document in documents]
+        context = "\n\n".join(context_documents)
+
+        if not context:
+            context = "No relevant schema metadata was retrieved."
+    
+        
         system_message = SystemMessage(
             content=(
-                "Answer accurately. Use the ITO secure-score MCP tool for "
-                "questions about the ITO group secure score. Do not invent values."
+                "Use the retrieved schema metadata to understand database "
+                "tables and columns. Its business descriptions may be inferred, "
+                "not verified. Use MCP tools for current database values. "
+                "Do not invent values; if no available tool can answer, say so."
+                f"\n\nRetrieved schema context:\n{context}"
             )
         )   
-        response = await llm.ainvoke([system_message, *state["messages"]])
-        return {"messages": [response]}
+        started_at = perf_counter()
+        ttft_ms = None
+        response = None
+        # response = await llm.ainvoke([system_message, *state["messages"]])
+
+        
+
+        async for chunk in llm.astream(
+                    [system_message, *state["messages"]],
+                    config=config
+                ):
+                    response = chunk if response is None else response + chunk
+                    if ttft_ms is None:
+                                ttft_ms = (perf_counter() - started_at) * 1000
+        if response is None:
+            raise RuntimeError("Ollama returned no response chunks")
+
+        return {"messages": [response],
+                "retrieved_contexts": context_documents, "llm_ttft_ms": ttft_ms,}
 
 
     workflow = StateGraph(AgentState)
