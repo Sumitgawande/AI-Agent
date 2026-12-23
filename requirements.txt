@@ -3,3 +3,8 @@ uvicorn>=0.25.0
 python-dotenv
 sqlalchemy
 psycopg[binary]
+langfuse
+langchain-ollama
+langgraph-checkpoint-postgres
+psycopg[binary,pool]
+httpx

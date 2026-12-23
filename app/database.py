@@ -13,7 +13,15 @@ if not DATABASE_URL:
     raise ValueError("DATABASE_URL environment variable is not set")
 
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = create_engine(
+    DATABASE_URL,
+    pool_pre_ping=True,
+    pool_timeout=5,
+    connect_args={
+        "connect_timeout": 5,
+        "options": "-c statement_timeout=15000",
+    },
+)
 
 def check_database_connection():
     with engine.connect() as connection:
