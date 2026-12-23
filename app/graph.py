@@ -1,7 +1,6 @@
 import os
 from typing import Annotated, TypedDict
 from pathlib import Path
-from pathlib import Path
 from dotenv import load_dotenv
 from langchain.mcp import MCPAdapter
 from langchain_core.messages import AnyMessage, SystemMessage, HumanMessage
@@ -11,8 +10,6 @@ from langgraph.graph import END, START, StateGraph
 from langchain_huggingface import HuggingFaceEmbeddings
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
-from langchain_community.vectorstores import FAISS
-from langchain_core.runnables import RunnableConfig
 from langchain_community.vectorstores import FAISS
 from langchain_core.runnables import RunnableConfig
 from app.mcp_server import mcp
@@ -33,8 +30,6 @@ EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 class AgentState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
-    retrieved_contexts: list[str]
-    llm_ttft_ms: float
     retrieved_contexts: list[str]
     llm_ttft_ms: float
 
