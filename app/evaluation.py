@@ -1,5 +1,5 @@
 import os
-from typing import Sequence
+from typing import Literal, Sequence
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
@@ -12,6 +12,16 @@ class AnswerJudgment(BaseModel):
     reasoning: str
 
 
+class StructuredAssistantAnswer(BaseModel):
+    answer: str = Field(
+        min_length=1,
+        description="The final response shown to the user.",
+    )
+    evidence_status: Literal["supported", "insufficient"] = Field(
+        description="Whether the supplied evidence supports answering.",
+    )
+
+
 async def judge_answer(
     question: str,
     answer: str,
@@ -21,6 +31,7 @@ async def judge_answer(
     judge_model = ChatOllama(
         model=os.getenv("OLLAMA_JUDGE_MODEL", "qwen2.5:7b"),
         temperature=0,
+        async_client_kwargs={"timeout": 600},
     ).with_structured_output(AnswerJudgment, method="json_schema")
 
     evidence_parts = []

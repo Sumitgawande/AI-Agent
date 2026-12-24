@@ -3,13 +3,13 @@ from typing import Annotated, TypedDict
 from pathlib import Path
 from dotenv import load_dotenv
 from langchain.mcp import MCPAdapter
-from langchain_core.messages import AnyMessage, SystemMessage, HumanMessage
+from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, HumanMessage
 from langchain_ollama import ChatOllama
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 from langchain_huggingface import HuggingFaceEmbeddings
 from langgraph.graph.message import add_messages
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import ToolNode
 from langchain_community.vectorstores import FAISS
 from langchain_core.runnables import RunnableConfig
 from app.mcp_server import mcp
@@ -20,6 +20,7 @@ import asyncio
 import httpx
 
 from app.database import get_ito_group_secure_score as fetch_ito_score
+from app.evaluation import StructuredAssistantAnswer
 
 load_dotenv()
 
@@ -32,6 +33,7 @@ class AgentState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
     retrieved_contexts: list[str]
     llm_ttft_ms: float
+    structured_answer: dict[str, object]
 
 
 async def build_graph(checkpointer: AsyncPostgresSaver):
@@ -75,10 +77,12 @@ async def build_graph(checkpointer: AsyncPostgresSaver):
         raise ValueError("The MCP server did not provide any tool")
 
 
+    structured_answer_tool_name = StructuredAssistantAnswer.__name__
     llm = ChatOllama(
-        model = os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
-        temperature=0
-    ).bind_tools(tools)
+        model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
+        temperature=0,
+        async_client_kwargs={"timeout": 600},
+    ).bind_tools([*tools, StructuredAssistantAnswer])
 
 
     async def call_llm(state: AgentState, config: RunnableConfig) -> dict[str, object]:
@@ -111,6 +115,10 @@ async def build_graph(checkpointer: AsyncPostgresSaver):
                 "tables and columns. Its business descriptions may be inferred, "
                 "not verified. Use MCP tools for current database values. "
                 "Do not invent values; if no available tool can answer, say so."
+                " When you have enough evidence and no more tools are needed, "
+                f"call the {structured_answer_tool_name} tool with the final "
+                "answer and evidence_status. Do not return a free-form final "
+                "answer."
                 f"\n\nRetrieved schema context:\n{context}"
             )
         )   
@@ -132,7 +140,7 @@ async def build_graph(checkpointer: AsyncPostgresSaver):
                         ttft_ms = (perf_counter() - started_at) * 1000
 
             try:
-                await asyncio.wait_for(collect_response(), timeout=35)
+                await asyncio.wait_for(collect_response(), timeout=600)
                 if response is None:
                     raise RuntimeError("Ollama returned no response chunks")
                 break
@@ -141,19 +149,72 @@ async def build_graph(checkpointer: AsyncPostgresSaver):
                 httpx.TimeoutException,
                 asyncio.TimeoutError,
             ):
-                if attempt == 2:
+                if attempt == 2 or response is not None:
                     raise
                 await asyncio.sleep(0.5 * (2 ** attempt))
 
-        return {"messages": [response],
-                "retrieved_contexts": context_documents, "llm_ttft_ms": ttft_ms,}
+        return {
+            "messages": [response],
+            "retrieved_contexts": context_documents,
+            "llm_ttft_ms": ttft_ms,
+        }
 
+    def route_after_llm(state: AgentState) -> str:
+        last_message = state["messages"][-1]
+        tool_calls = getattr(last_message, "tool_calls", [])
+        if not tool_calls:
+            raise RuntimeError(
+                "The model returned no tool call or structured response."
+            )
+
+        structured_calls = [
+            tool_call
+            for tool_call in tool_calls
+            if tool_call["name"] == structured_answer_tool_name
+        ]
+        if structured_calls:
+            if len(tool_calls) != 1:
+                raise RuntimeError(
+                    "The model mixed its final response with other tool calls."
+                )
+            return "structured_answer"
+        return "tools"
+
+    def validate_structured_answer(state: AgentState) -> dict[str, object]:
+        last_message = state["messages"][-1]
+        tool_call = next(
+            (
+                call
+                for call in last_message.tool_calls
+                if call["name"] == structured_answer_tool_name
+            ),
+            None,
+        )
+        if tool_call is None:
+            raise RuntimeError("The structured response tool call is missing.")
+
+        structured_answer = StructuredAssistantAnswer.model_validate(
+            tool_call["args"]
+        )
+        return {
+            "structured_answer": structured_answer.model_dump(),
+            "messages": [AIMessage(content=structured_answer.answer)],
+        }
 
     workflow = StateGraph(AgentState)
     workflow.add_node("llm", call_llm)
     workflow.add_node("tools", ToolNode(tools))
+    workflow.add_node("structured_answer", validate_structured_answer)
     workflow.add_edge(START, "llm")
-    workflow.add_conditional_edges("llm", tools_condition)
+    workflow.add_conditional_edges(
+        "llm",
+        route_after_llm,
+        {
+            "tools": "tools",
+            "structured_answer": "structured_answer",
+        },
+    )
     workflow.add_edge("tools", "llm")
+    workflow.add_edge("structured_answer", END)
 
     return workflow.compile(checkpointer=checkpointer)

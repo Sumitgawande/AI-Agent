@@ -8,13 +8,19 @@ from uuid import UUID, uuid4
 from fastapi import FastAPI, Request, HTTPException
 from langfuse.langchain import CallbackHandler
 from langchain_core.messages import HumanMessage, ToolMessage, AIMessage
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from app.graph import build_graph
-from app.evaluation import judge_answer, record_judgment
+from app.evaluation import (
+    StructuredAssistantAnswer,
+    judge_answer,
+    record_judgment,
+)
 from sqlalchemy.engine import make_url
 import httpx
 import psycopg
+import json
+from fastapi.responses import StreamingResponse
 
 
 load_dotenv()
@@ -31,6 +37,7 @@ class AskResponse(BaseModel):
     judge_score: float
     judge_reasoning: str
     conversation_id: UUID = Field(default_factory=uuid4)
+    evidence_status: Literal["supported", "insufficient"]
 
 class ConversationMessage(BaseModel):
     role: Literal["user", "assistant"]
@@ -107,15 +114,13 @@ async def ask(request: AskRequest, http_request: Request) -> AskResponse:
                     },
                 },
             ),
-            timeout=120,
+            timeout=600,
         )
 
-        answer_content = result["messages"][-1].content
-        answer = (
-            answer_content
-            if isinstance(answer_content, str)
-            else str(answer_content)
+        structured_answer = StructuredAssistantAnswer.model_validate(
+            result.get("structured_answer")
         )
+        answer = structured_answer.answer
 
         current_turn_messages = result["messages"][previous_message_count:]
         tool_results = [
@@ -125,15 +130,23 @@ async def ask(request: AskRequest, http_request: Request) -> AskResponse:
             for message in current_turn_messages
             if isinstance(message, ToolMessage)
         ]
+
+        retrieved_contexts = result.get("retrieved_contexts", [])
         judgment = await asyncio.wait_for(
             judge_answer(
                 question=request.question,
                 answer=answer,
-                retrieved_contexts=result.get("retrieved_contexts", []),
+                retrieved_contexts=retrieved_contexts,
                 tool_results=tool_results,
             ),
-            timeout=45,
+            timeout=600,
         )
+    except ValidationError as exc:
+        logger.exception("The model response did not match its schema")
+        raise HTTPException(
+            status_code=502,
+            detail="The model returned a response that did not match the required schema.",
+        ) from exc
     except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
         logger.warning("A dependency timed out while processing /ask", exc_info=exc)
         raise HTTPException(
@@ -158,6 +171,7 @@ async def ask(request: AskRequest, http_request: Request) -> AskResponse:
         judge_score=judgment.score,
         judge_reasoning=judgment.reasoning,
         conversation_id=request.conversation_id,
+        evidence_status=structured_answer.evidence_status,
     )
 
 
@@ -211,4 +225,128 @@ async def get_conversation(
     return ConversationHistory(
         conversation_id=conversation_id,
         messages=history,
+    )
+
+
+@app.post("/ask/stream")
+async def ask_stream(
+    request: AskRequest,
+    http_request: Request,
+) -> StreamingResponse:
+    graph = http_request.app.state.graph
+    thread_config = {
+        "configurable": {"thread_id": str(request.conversation_id)}
+    }
+
+    callback_handler = CallbackHandler()
+
+    async def events() -> AsyncIterator[str]:
+        def send_event(event: dict) -> str:
+            return json.dumps(event, ensure_ascii=False) + "\n"
+
+        try:
+            yield send_event({
+                "type": "progress",
+                "message": "Preparing your question..."
+            })
+
+            prior_state = await asyncio.wait_for(
+                graph.aget_state(thread_config),
+                timeout=10,
+            )
+
+            previous_message_count = len(
+                prior_state.values.get("messages", [])
+            )
+
+            result = await asyncio.wait_for(
+                graph.ainvoke(
+                    {"messages": [HumanMessage(content=request.question)]},
+                    config={
+                        **thread_config,
+                        "callbacks": [callback_handler],
+                        "run_name": "rag-question-answer",
+                        "metadata": {
+                            "conversation_id": str(request.conversation_id),
+                        },
+                    },
+                ),
+                timeout=600,
+            )
+
+            structured_answer = StructuredAssistantAnswer.model_validate(
+                result.get("structured_answer")
+            )
+            answer = structured_answer.answer
+            current_turn_messages = result["messages"][previous_message_count:]
+            tool_results = [
+                message.content
+                if isinstance(message.content, str)
+                else str(message.content)
+                for message in current_turn_messages
+                if isinstance(message, ToolMessage)
+            ]
+            retrieved_contexts = result.get("retrieved_contexts", [])
+            yield send_event({
+                "type": "progress",
+                "message": "Checking the answer against the available evidence...",
+            })
+
+            judgment = await asyncio.wait_for(
+                judge_answer(
+                    question=request.question,
+                    answer=answer,
+                    retrieved_contexts=retrieved_contexts,
+                    tool_results=tool_results,
+                ),
+                timeout=600,
+            )
+
+            trace_id = callback_handler.last_trace_id
+            if not trace_id:
+                raise RuntimeError("Langfuse did not provide a trace ID")
+            record_judgment(trace_id, judgment)
+
+            yield send_event({
+                "type": "done",
+                "answer": structured_answer.answer,
+                "evidence_status": structured_answer.evidence_status,
+                "ttft": float(result["llm_ttft_ms"]),
+                "judge_score": judgment.score,
+                "judge_reasoning": judgment.reasoning,
+                "conversation_id": str(request.conversation_id),
+            })
+
+        except ValidationError as exc:
+            logger.exception("The model response did not match its schema")
+            yield send_event({
+                "type": "error",
+                "detail": "The model returned a response that did not match the required schema.",
+            })
+        except RuntimeError as exc:
+            logger.exception("The model did not return a structured response")
+            yield send_event({
+                "type": "error",
+                "detail": "The model did not return a valid structured response.",
+            })
+        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+            logger.warning(
+                "A dependency timed out during streamed /ask",
+                exc_info=exc,
+            )
+            yield send_event({
+                "type": "error",
+                "detail": "The request timed out while waiting for a dependency.",
+            })
+        except (httpx.NetworkError, psycopg.OperationalError) as exc:
+            logger.exception("A required service failed during streamed /ask")
+            yield send_event({
+                "type": "error",
+                "detail": "A required service is unavailable. Try again shortly.",
+            })
+
+    return StreamingResponse(
+        events(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

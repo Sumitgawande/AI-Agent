@@ -137,6 +137,7 @@ export default function App() {
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState("");
   const [isSending, setIsSending] = useState(false);
+  const [progressMessage, setProgressMessage] = useState("");
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [backendOnline, setBackendOnline] = useState(null);
   const [connectionError, setConnectionError] = useState("");
@@ -243,6 +244,8 @@ export default function App() {
     const text = rawQuestion.trim();
     if (!text || isSending || isLoadingHistory) return;
 
+    const assistantId = crypto.randomUUID();
+    setProgressMessage("Preparing your question...");
     setMessages((current) => [
       ...current,
       { id: crypto.randomUUID(), role: "user", text },
@@ -264,54 +267,113 @@ export default function App() {
     setQuestion("");
     setIsSending(true);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(
+      () => controller.abort(),
+      10 * 60 * 1000,
+    );
+
     try {
-      const response = await fetch(`${API_BASE_URL}/ask`, {
+      const response = await fetch(`${API_BASE_URL}/ask/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           question: text,
           conversation_id: activeConversationId,
         }),
+        signal: controller.signal,
       });
 
-      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const detail =
+        const data = await response.json().catch(() => ({}));
+        throw new Error(
           typeof data.detail === "string"
             ? data.detail
-            : `Request failed with HTTP ${response.status}`;
-        throw new Error(detail);
+            : `Request failed with HTTP ${response.status}`,
+        );
+      }
+      if (!response.body) {
+        throw new Error("The browser did not provide a readable response stream.");
       }
 
-      setMessages((current) => [
-        ...current,
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          text: data.answer ?? "The backend returned no answer.",
-          ttft: Number.isFinite(Number(data.ttft)) ? Number(data.ttft) : null,
-          judgeScore: Number.isFinite(Number(data.judge_score))
-            ? Number(data.judge_score)
-            : null,
-          judgeReasoning: data.judge_reasoning ?? "",
-        },
-      ]);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let completed = false;
+
+      function handleLine(line) {
+        if (!line.trim()) return;
+
+        const event = JSON.parse(line);
+        if (event.type === "progress") {
+          setProgressMessage(event.message ?? "Working on your question...");
+        } else if (event.type === "done") {
+          if (typeof event.answer !== "string" || !event.answer.trim()) {
+            throw new Error("The server returned an invalid answer.");
+          }
+          completed = true;
+          setMessages((current) => [
+            ...current,
+            {
+              id: assistantId,
+              role: "assistant",
+              text: event.answer,
+              ttft: Number.isFinite(event.ttft) ? event.ttft : null,
+              judgeScore: Number.isFinite(event.judge_score)
+                ? event.judge_score
+                : null,
+              judgeReasoning: event.judge_reasoning ?? "",
+              evidenceStatus: event.evidence_status,
+            },
+          ]);
+        } else if (event.type === "error") {
+          throw new Error(event.detail ?? "The streamed request failed.");
+        }
+      }
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (value) {
+          buffer += decoder.decode(value, { stream: true });
+        }
+        if (done) {
+          buffer += decoder.decode();
+        }
+
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        lines.forEach(handleLine);
+        if (done) break;
+      }
+
+      if (buffer.trim()) handleLine(buffer);
+      if (!completed) {
+        throw new Error("The response stream ended before completion.");
+      }
+
       setBackendOnline(true);
       setConnectionError("");
     } catch (error) {
+      const detail =
+        error instanceof Error && error.name === "AbortError"
+          ? "The request timed out after 10 minutes."
+          : error instanceof Error
+            ? error.message
+            : "Something went wrong while contacting the backend.";
       setMessages((current) => [
-        ...current,
+        ...current.filter(
+          (message) => message.id !== assistantId || message.text,
+        ),
         {
           id: crypto.randomUUID(),
           role: "error",
-          text:
-            error instanceof Error
-              ? error.message
-              : "Something went wrong while contacting the backend.",
+          text: detail,
         },
       ]);
       await checkBackend();
     } finally {
+      window.clearTimeout(timeoutId);
+      setProgressMessage("");
       setIsSending(false);
       inputRef.current?.focus();
     }
@@ -579,7 +641,13 @@ export default function App() {
                             : "Score assistant"}
                       </strong>
                       {message.role === "assistant" && (
-                        <span className="message-tag">GROUNDED RESPONSE</span>
+                        <span className="message-tag">
+                          {message.evidenceStatus === "supported"
+                            ? "SUPPORTED RESPONSE"
+                            : message.evidenceStatus === "insufficient"
+                              ? "INSUFFICIENT EVIDENCE"
+                              : "ASSISTANT RESPONSE"}
+                        </span>
                       )}
                     </div>
                     <p className="message-text">{message.text}</p>
@@ -628,7 +696,7 @@ export default function App() {
                       <span />
                       <span />
                       <span className="thinking-label">
-                        Searching context and reasoning
+                        {progressMessage || "Working on your question..."}
                       </span>
                     </div>
                   </div>
