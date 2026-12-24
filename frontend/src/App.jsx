@@ -138,6 +138,7 @@ export default function App() {
   const [question, setQuestion] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [progressMessage, setProgressMessage] = useState("");
+  const [pendingApproval, setPendingApproval] = useState(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [backendOnline, setBackendOnline] = useState(null);
   const [connectionError, setConnectionError] = useState("");
@@ -176,6 +177,78 @@ export default function App() {
   useEffect(() => {
     checkBackend();
   }, [checkBackend]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function restoreConversationList() {
+      try {
+        const response = await fetch(`${API_BASE_URL}/conversations`);
+        if (!response.ok) {
+          throw new Error(
+            `Could not load saved conversations (HTTP ${response.status})`,
+          );
+        }
+
+        const savedConversations = await response.json();
+        if (!Array.isArray(savedConversations)) {
+          throw new Error("The backend returned an invalid conversation list.");
+        }
+
+        if (cancelled) return;
+
+        const localConversations = initialConversationState.conversations;
+        const localById = new Map(
+          localConversations.map((conversation) => [
+            conversation.id,
+            conversation,
+          ]),
+        );
+        const persistedConversations = savedConversations.map((conversation) => {
+          const local = localById.get(conversation.conversation_id);
+          return {
+            id: conversation.conversation_id,
+            title:
+              local && local.title !== "New conversation"
+                ? local.title
+                : conversation.title,
+            updatedAt: conversation.updated_at || new Date().toISOString(),
+          };
+        });
+        const persistedIds = new Set(
+          persistedConversations.map((conversation) => conversation.id),
+        );
+        const mergedConversations = [
+          ...persistedConversations,
+          ...localConversations.filter(
+            (conversation) => !persistedIds.has(conversation.id),
+          ),
+        ];
+
+        setConversations(mergedConversations);
+        const savedActiveId = localStorage.getItem(ACTIVE_CONVERSATION_KEY);
+        const nextActiveId = persistedIds.has(savedActiveId)
+          ? savedActiveId
+          : persistedConversations[0]?.id;
+        if (nextActiveId) {
+          setActiveConversationId(nextActiveId);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setConnectionError(
+            error instanceof Error
+              ? error.message
+              : "Could not load saved conversations.",
+          );
+        }
+      }
+    }
+
+    restoreConversationList();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -242,7 +315,7 @@ export default function App() {
 
   async function submitQuestion(rawQuestion) {
     const text = rawQuestion.trim();
-    if (!text || isSending || isLoadingHistory) return;
+    if (!text || isSending || isLoadingHistory || pendingApproval) return;
 
     const assistantId = crypto.randomUUID();
     setProgressMessage("Preparing your question...");
@@ -300,6 +373,7 @@ export default function App() {
       const decoder = new TextDecoder();
       let buffer = "";
       let completed = false;
+      let approvalRequest = null;
 
       function handleLine(line) {
         if (!line.trim()) return;
@@ -307,6 +381,11 @@ export default function App() {
         const event = JSON.parse(line);
         if (event.type === "progress") {
           setProgressMessage(event.message ?? "Working on your question...");
+        } else if (event.type === "approval_required") {
+          if (!Array.isArray(event.approval?.tools)) {
+            throw new Error("The server sent an invalid approval request.");
+          }
+          approvalRequest = event.approval;
         } else if (event.type === "done") {
           if (typeof event.answer !== "string" || !event.answer.trim()) {
             throw new Error("The server returned an invalid answer.");
@@ -347,6 +426,16 @@ export default function App() {
       }
 
       if (buffer.trim()) handleLine(buffer);
+      if (approvalRequest) {
+        setPendingApproval({
+          approval: approvalRequest,
+          conversationId: activeConversationId,
+          assistantId,
+        });
+        setBackendOnline(true);
+        setConnectionError("");
+        return;
+      }
       if (!completed) {
         throw new Error("The response stream ended before completion.");
       }
@@ -379,13 +468,101 @@ export default function App() {
     }
   }
 
+  async function resolveApproval(approved) {
+    if (!pendingApproval || isSending) return;
+
+    const pending = pendingApproval;
+    setIsSending(true);
+    setProgressMessage(
+      approved ? "Resuming the approved action..." : "Recording your decision...",
+    );
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(
+      () => controller.abort(),
+      10 * 60 * 1000,
+    );
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/conversations/${pending.conversationId}/approval`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ approved }),
+          signal: controller.signal,
+        },
+      );
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          typeof data.detail === "string"
+            ? data.detail
+            : `Approval request failed with HTTP ${response.status}`,
+        );
+      }
+
+      if (data.status === "approval_required") {
+        if (!Array.isArray(data.approval?.tools)) {
+          throw new Error("The server sent an invalid approval request.");
+        }
+        setPendingApproval({ ...pending, approval: data.approval });
+        return;
+      }
+
+      if (
+        data.status !== "completed" ||
+        typeof data.answer !== "string" ||
+        !data.answer.trim()
+      ) {
+        throw new Error("The server returned an invalid approval result.");
+      }
+
+      setMessages((current) => [
+        ...current,
+        {
+          id: pending.assistantId,
+          role: "assistant",
+          text: data.answer,
+          ttft: null,
+          judgeScore: null,
+          judgeReasoning: "",
+          evidenceStatus: data.evidence_status,
+        },
+      ]);
+      setPendingApproval(null);
+      setBackendOnline(true);
+      setConnectionError("");
+    } catch (error) {
+      const detail =
+        error instanceof Error && error.name === "AbortError"
+          ? "The approval request timed out after 10 minutes."
+          : error instanceof Error
+            ? error.message
+            : "Could not submit the approval decision.";
+      setMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          role: "error",
+          text: detail,
+        },
+      ]);
+    } finally {
+      window.clearTimeout(timeoutId);
+      setProgressMessage("");
+      setIsSending(false);
+    }
+  }
+
   function handleSubmit(event) {
     event.preventDefault();
     submitQuestion(question);
   }
 
   function startNewConversation() {
-    if (isSending) return;
+    if (isSending || pendingApproval) return;
     const conversation = createConversation();
     setConversations((current) => [conversation, ...current]);
     setActiveConversationId(conversation.id);
@@ -394,7 +571,11 @@ export default function App() {
   }
 
   function openConversation(conversationId) {
-    if (isSending || conversationId === activeConversationId) return;
+    if (
+      isSending ||
+      pendingApproval ||
+      conversationId === activeConversationId
+    ) return;
     setActiveConversationId(conversationId);
   }
 
@@ -451,7 +632,7 @@ export default function App() {
               className="sidebar-new-conversation"
               onClick={startNewConversation}
               type="button"
-              disabled={isSending}
+              disabled={isSending || Boolean(pendingApproval)}
               aria-label="Start a new conversation"
               title="Start a new conversation"
             >
@@ -476,7 +657,9 @@ export default function App() {
                   key={conversation.id}
                   onClick={() => openConversation(conversation.id)}
                   type="button"
-                  disabled={isSending || isLoadingHistory}
+                  disabled={
+                    isSending || isLoadingHistory || Boolean(pendingApproval)
+                  }
                   title={conversation.title}
                 >
                   <span className="conversation-nav-indicator" />
@@ -592,7 +775,11 @@ export default function App() {
                     key={suggestion}
                     onClick={() => submitQuestion(suggestion)}
                     type="button"
-                    disabled={isSending || isLoadingHistory}
+                    disabled={
+                      isSending ||
+                      isLoadingHistory ||
+                      Boolean(pendingApproval)
+                    }
                   >
                     <span className={`suggestion-number suggestion-${index + 1}`}>
                       0{index + 1}
@@ -614,7 +801,7 @@ export default function App() {
                   className="new-chat-button"
                   onClick={startNewConversation}
                   type="button"
-                  disabled={isSending}
+                  disabled={isSending || Boolean(pendingApproval)}
                 >
                   <span>＋</span> New conversation
                 </button>
@@ -681,6 +868,51 @@ export default function App() {
                   </div>
                 </article>
               ))}
+              {pendingApproval?.conversationId === activeConversationId && (
+                <article className="approval-card" aria-live="polite">
+                  <div className="approval-card-heading">
+                    <span className="approval-card-icon" aria-hidden="true">
+                      !
+                    </span>
+                    <div>
+                      <strong>Approval required</strong>
+                      <p>
+                        {pendingApproval.approval.message ??
+                          "Review these tool calls before they run."}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="approval-tool-list">
+                    {pendingApproval.approval.tools.map((tool, index) => (
+                      <section
+                        className="approval-tool"
+                        key={`${tool.name}-${index}`}
+                      >
+                        <strong>{tool.name}</strong>
+                        <pre>{JSON.stringify(tool.args ?? {}, null, 2)}</pre>
+                      </section>
+                    ))}
+                  </div>
+                  <div className="approval-actions">
+                    <button
+                      className="approval-deny-button"
+                      type="button"
+                      onClick={() => resolveApproval(false)}
+                      disabled={isSending}
+                    >
+                      Reject action
+                    </button>
+                    <button
+                      className="approval-approve-button"
+                      type="button"
+                      onClick={() => resolveApproval(true)}
+                      disabled={isSending}
+                    >
+                      Approve &amp; continue
+                    </button>
+                  </div>
+                </article>
+              )}
               {isSending && (
                 <article className="message-row message-assistant">
                   <div className="message-avatar">
@@ -721,7 +953,9 @@ export default function App() {
               placeholder="Ask a question about your secure-score data..."
               rows={2}
               aria-label="Ask a question"
-              disabled={isSending || isLoadingHistory}
+              disabled={
+                isSending || isLoadingHistory || Boolean(pendingApproval)
+              }
             />
             <div className="composer-bottom">
               <span className="composer-hint">
@@ -731,7 +965,12 @@ export default function App() {
               <button
                 className="send-button"
                 type="submit"
-                disabled={!question.trim() || isSending || isLoadingHistory}
+                disabled={
+                  !question.trim() ||
+                  isSending ||
+                  isLoadingHistory ||
+                  Boolean(pendingApproval)
+                }
                 aria-label="Send question"
               >
                 {isSending ? (

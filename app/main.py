@@ -21,6 +21,7 @@ import httpx
 import psycopg
 import json
 from fastapi.responses import StreamingResponse
+from langgraph.types import Command
 
 
 load_dotenv()
@@ -49,6 +50,17 @@ class ConversationHistory(BaseModel):
     messages: list[ConversationMessage]
 
 
+class ConversationSummary(BaseModel):
+    conversation_id: UUID
+    title: str
+    updated_at: str
+
+
+class ToolApprovalRequest(BaseModel):
+    approved: bool
+
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     database_url = (
@@ -75,6 +87,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             raise RuntimeError(
                 "PostgreSQL checkpoint setup timed out after 20 seconds"
             ) from exc
+        app.state.checkpointer = checkpointer
         app.state.graph = await build_graph(checkpointer)
         yield
 
@@ -85,6 +98,58 @@ app = FastAPI(title="FastAPI with LangGraph and FastMCP", lifespan=lifespan)
 @app.get("/")
 async def root() -> dict[str, str]:
     return {"message": "FastAPI with LangGraph and FastMCP is running"}
+
+
+@app.get("/conversations", response_model=list[ConversationSummary])
+async def list_conversations(http_request: Request) -> list[ConversationSummary]:
+    checkpointer = http_request.app.state.checkpointer
+    conversations: dict[str, ConversationSummary] = {}
+
+    try:
+        async for checkpoint in checkpointer.alist(None, limit=1000):
+            configurable = checkpoint.config.get("configurable", {})
+            thread_id = configurable.get("thread_id")
+            if not thread_id or thread_id in conversations:
+                continue
+
+            values = checkpoint.checkpoint.get("channel_values", {})
+            messages = values.get("messages", [])
+            first_question = next(
+                (
+                    str(message.content).strip()
+                    for message in messages
+                    if isinstance(message, HumanMessage)
+                    and str(message.content).strip()
+                ),
+                None,
+            )
+            if not first_question:
+                continue
+
+            try:
+                conversation_id = UUID(str(thread_id))
+            except ValueError:
+                logger.warning("Skipping checkpoint with non-UUID thread_id %r", thread_id)
+                continue
+
+            checkpoint_timestamp = checkpoint.checkpoint.get("ts")
+            conversations[thread_id] = ConversationSummary(
+                conversation_id=conversation_id,
+                title=first_question[:42],
+                updated_at=(
+                    str(checkpoint_timestamp)
+                    if checkpoint_timestamp
+                    else ""
+                ),
+            )
+    except psycopg.OperationalError as exc:
+        logger.exception("PostgreSQL is unavailable while listing conversations")
+        raise HTTPException(
+            status_code=503,
+            detail="Conversation storage is unavailable. Try again shortly.",
+        ) from exc
+
+    return list(conversations.values())
 
 
 @app.post("/ask", response_model=AskResponse)
@@ -259,6 +324,8 @@ async def ask_stream(
                 prior_state.values.get("messages", [])
             )
 
+            
+
             result = await asyncio.wait_for(
                 graph.ainvoke(
                     {"messages": [HumanMessage(content=request.question)]},
@@ -273,6 +340,14 @@ async def ask_stream(
                 ),
                 timeout=600,
             )
+
+            interrupts = result.get("__interrupt__", ())
+            if interrupts:
+                yield send_event({
+                    "type": "approval_required",
+                    "approval": interrupts[0].value,
+                })
+                return
 
             structured_answer = StructuredAssistantAnswer.model_validate(
                 result.get("structured_answer")
@@ -350,3 +425,49 @@ async def ask_stream(
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/conversations/{conversation_id}/approval")
+async def resume_after_approval(
+    conversation_id: UUID,
+    request: ToolApprovalRequest,
+    http_request: Request,
+) -> dict[str, object]:
+    graph = http_request.app.state.graph
+    config = {"configurable": {"thread_id": str(conversation_id)}}
+
+    snapshot = await graph.aget_state(config)
+    pending_interrupts = [
+        interrupt
+        for task in snapshot.tasks
+        for interrupt in task.interrupts
+    ]
+
+    if not pending_interrupts:
+        raise HTTPException(
+            status_code=409,
+            detail="This conversation has no pending approval request.",
+        )
+
+    result = await graph.ainvoke(
+        Command(resume={"approved": request.approved}),
+        config=config,
+    )    
+
+    interrupts = result.get("__interrupt__", ())
+    if interrupts:
+        return {
+            "status": "approval_required",
+            "approval": interrupts[0].value,
+        }
+
+    structured_answer = StructuredAssistantAnswer.model_validate(
+        result.get("structured_answer")
+    )
+    return {
+        "status": "completed",
+        "answer": structured_answer.answer,
+        "evidence_status": structured_answer.evidence_status,
+        "conversation_id": str(conversation_id),
+    }    
+
